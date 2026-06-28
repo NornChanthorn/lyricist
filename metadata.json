@@ -1,0 +1,6 @@
+{
+  "name": "Lyricist",
+  "description": "An elegant editorial lyric companion featuring real-time iTunes search, Gemini-powered lyric retrieval, meaning insights, translations, and an immersive listening player.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
