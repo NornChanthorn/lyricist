@@ -33,9 +33,13 @@ View your app in AI Studio: https://ai.studio/apps/970264e6-959d-4d1d-a3e7-7e359
 
 **Prerequisites:**  Node.js
 
+## Note
+Upcoming: We use ITUNES API for searching music and LRCLIB API for lyrics. for full audio playing we use Spotify API as well as LRCLIB API for lyrics sync.
+
 
 1. Install dependencies:
    `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
+2. Set the `LRCLIB_API_URL` in [.env.local](.env.local) to your LRCLIB API URL
+3. Set the `ITUNES_API_URL` in [.env.local](.env.local) to your ITUNES API URL
+4. Run the app:
    `npm run dev`
