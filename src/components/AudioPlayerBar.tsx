@@ -6,12 +6,16 @@ interface AudioPlayerBarProps {
   track: Track | null;
   isPlaying: boolean;
   onPlayToggle: (playing: boolean) => void;
+  onTimeChange?: (time: number) => void;
+  onDurationChange?: (duration: number) => void;
 }
 
 export default function AudioPlayerBar({
   track,
   isPlaying,
   onPlayToggle,
+  onTimeChange,
+  onDurationChange,
 }: AudioPlayerBarProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [currentTime, setCurrentTime] = useState<number>(0);
@@ -24,7 +28,14 @@ export default function AudioPlayerBar({
     if (!audioRef.current) return;
 
     if (isPlaying) {
-      audioRef.current.play().catch((err) => {
+      const audio = audioRef.current;
+      const atEnd = audio.ended || (duration > 0 && audio.currentTime >= duration - 0.05);
+      if (atEnd) {
+        audio.currentTime = 0;
+        setCurrentTime(0);
+        onTimeChange?.(0);
+      }
+      audio.play().catch((err) => {
         console.error("Audio playback interrupted/failed:", err);
         onPlayToggle(false);
       });
@@ -42,6 +53,9 @@ export default function AudioPlayerBar({
     audioRef.current.src = track.previewUrl;
     audioRef.current.load();
     setCurrentTime(0);
+    setDuration(0);
+    onTimeChange?.(0);
+    onDurationChange?.(0);
 
     if (isPlaying) {
       audioRef.current.play().catch(() => onPlayToggle(false));
@@ -56,16 +70,22 @@ export default function AudioPlayerBar({
 
   const handleTimeUpdate = () => {
     if (!audioRef.current) return;
-    setCurrentTime(audioRef.current.currentTime);
+    const time = audioRef.current.currentTime;
+    setCurrentTime(time);
+    onTimeChange?.(time);
   };
 
   const handleLoadedMetadata = () => {
     if (!audioRef.current) return;
-    setDuration(audioRef.current.duration || 30);
+    const nextDuration = audioRef.current.duration || 30;
+    setDuration(nextDuration);
+    onDurationChange?.(nextDuration);
   };
 
   const handleAudioEnded = () => {
-    setCurrentTime(0);
+    const endTime = audioRef.current?.duration || currentTime;
+    setCurrentTime(endTime);
+    onTimeChange?.(endTime);
     onPlayToggle(false);
   };
 
@@ -78,6 +98,7 @@ export default function AudioPlayerBar({
     
     audioRef.current.currentTime = newTime;
     setCurrentTime(newTime);
+    onTimeChange?.(newTime);
   };
 
   const toggleMute = () => {

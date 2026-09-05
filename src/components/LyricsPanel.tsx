@@ -1,8 +1,6 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   Sparkles,
-  BookOpen,
-  Info,
   Type,
   Copy,
   Check,
@@ -13,6 +11,57 @@ import {
   HelpCircle,
 } from "lucide-react";
 import { Track, LyricDetails } from "../types";
+import {
+  estimatePreviewOffset,
+  findActiveLyricIndex,
+  looksLikeLrc,
+  parseLrc,
+  previewOverlapsLyrics,
+  SyncedLyricLine,
+} from "../lib/lrc";
+
+const PREVIEW_OFFSET_STORAGE_KEY = "lyricist_preview_offsets";
+
+function loadPreviewOffset(trackId: number): number | null {
+  try {
+    const raw = localStorage.getItem(PREVIEW_OFFSET_STORAGE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, number>;
+    const value = map[String(trackId)];
+    return typeof value === "number" && Number.isFinite(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function savePreviewOffset(trackId: number, offset: number) {
+  try {
+    const raw = localStorage.getItem(PREVIEW_OFFSET_STORAGE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    map[String(trackId)] = offset;
+    localStorage.setItem(PREVIEW_OFFSET_STORAGE_KEY, JSON.stringify(map));
+  } catch (err) {
+    console.error("Failed to persist preview offset:", err);
+  }
+}
+
+function clearPreviewOffset(trackId: number) {
+  try {
+    const raw = localStorage.getItem(PREVIEW_OFFSET_STORAGE_KEY);
+    if (!raw) return;
+    const map = JSON.parse(raw) as Record<string, number>;
+    delete map[String(trackId)];
+    localStorage.setItem(PREVIEW_OFFSET_STORAGE_KEY, JSON.stringify(map));
+  } catch (err) {
+    console.error("Failed to clear preview offset:", err);
+  }
+}
+
+function formatClock(time: number): string {
+  const mins = Math.floor(Math.max(0, time) / 60);
+  const secs = Math.floor(Math.max(0, time) % 60);
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
 
 interface LyricsPanelProps {
   track: Track;
@@ -21,6 +70,9 @@ interface LyricsPanelProps {
   error: string | null;
   isSaved: boolean;
   onSaveToggle: () => void;
+  playbackTime?: number;
+  playbackDuration?: number;
+  isSyncedToPlayback?: boolean;
 }
 
 const TRANSLATION_LANGUAGES = [
@@ -41,6 +93,9 @@ export default function LyricsPanel({
   error,
   isSaved,
   onSaveToggle,
+  playbackTime = 0,
+  playbackDuration = 0,
+  isSyncedToPlayback = false,
 }: LyricsPanelProps) {
   const [activeTab, setActiveTab] = useState<"lyrics" | "meaning" | "facts">("lyrics");
   const [fontSize, setFontSize] = useState<number>(20);
@@ -49,6 +104,36 @@ export default function LyricsPanel({
   const [translations, setTranslations] = useState<Record<string, string>>({});
   const [translating, setTranslating] = useState<boolean>(false);
   const [translationError, setTranslationError] = useState<string | null>(null);
+  const [previewOffset, setPreviewOffset] = useState<number>(0);
+  const [offsetSource, setOffsetSource] = useState<"none" | "estimated" | "saved" | "manual">("none");
+  const activeLineRef = useRef<HTMLButtonElement | null>(null);
+  const userPausedScrollRef = useRef(false);
+  const programmaticScrollRef = useRef(false);
+  const resumeScrollTimerRef = useRef<number | null>(null);
+
+  const syncedLines = useMemo(() => {
+    if (details.syncedLyrics) return parseLrc(details.syncedLyrics);
+    if (looksLikeLrc(details.lyrics)) return parseLrc(details.lyrics);
+    return [];
+  }, [details.syncedLyrics, details.lyrics]);
+
+  const plainLyricsText = details.plainLyrics
+    || (syncedLines.length > 0 ? syncedLines.map((line) => line.text).join("\n") : details.lyrics);
+
+  const songTime = previewOffset + (isSyncedToPlayback ? playbackTime : 0);
+
+  const activeLineIndex = isSyncedToPlayback
+    ? findActiveLyricIndex(syncedLines, songTime)
+    : -1;
+
+  const previewStartIndex =
+    previewOffset > 0 ? findActiveLyricIndex(syncedLines, previewOffset) : -1;
+
+  const showPreviewOverlapNote =
+    isSyncedToPlayback &&
+    syncedLines.length > 0 &&
+    playbackDuration > 0 &&
+    !previewOverlapsLyrics(syncedLines, playbackDuration, previewOffset);
 
   // Reset states when the track changes
   useEffect(() => {
@@ -56,13 +141,89 @@ export default function LyricsPanel({
     setTargetLang("");
     setTranslations({});
     setTranslationError(null);
+    userPausedScrollRef.current = false;
   }, [track.trackId]);
+
+  useEffect(() => {
+    if (syncedLines.length === 0) {
+      setPreviewOffset(0);
+      setOffsetSource("none");
+      return;
+    }
+
+    const saved = loadPreviewOffset(track.trackId);
+    if (saved != null) {
+      setPreviewOffset(saved);
+      setOffsetSource("saved");
+      return;
+    }
+
+    const estimated = estimatePreviewOffset(
+      syncedLines,
+      track.trackTimeMillis ? track.trackTimeMillis / 1000 : undefined
+    );
+    setPreviewOffset(estimated);
+    setOffsetSource(estimated > 0 ? "estimated" : "none");
+  }, [track.trackId, track.trackTimeMillis, syncedLines]);
+
+  const persistOffset = (nextOffset: number, source: "saved" | "manual") => {
+    const clamped = Math.max(0, nextOffset);
+    setPreviewOffset(clamped);
+    setOffsetSource(source);
+    savePreviewOffset(track.trackId, clamped);
+    userPausedScrollRef.current = false;
+  };
+
+  const handleAlignToLine = (line: SyncedLyricLine) => {
+    persistOffset(line.time - playbackTime, "manual");
+  };
+
+  const handleNudgeOffset = (delta: number) => {
+    persistOffset(previewOffset + delta, "manual");
+  };
+
+  const handleResetOffset = () => {
+    clearPreviewOffset(track.trackId);
+    const estimated = estimatePreviewOffset(
+      syncedLines,
+      track.trackTimeMillis ? track.trackTimeMillis / 1000 : undefined
+    );
+    setPreviewOffset(estimated);
+    setOffsetSource(estimated > 0 ? "estimated" : "none");
+    userPausedScrollRef.current = false;
+  };
+
+  const followLineIndex = isSyncedToPlayback ? activeLineIndex : previewStartIndex;
+
+  useEffect(() => {
+    if (activeTab !== "lyrics" || followLineIndex < 0) return;
+    if (userPausedScrollRef.current || !activeLineRef.current) return;
+
+    programmaticScrollRef.current = true;
+    activeLineRef.current.scrollIntoView({ block: "center", behavior: "smooth" });
+    const unlock = window.setTimeout(() => {
+      programmaticScrollRef.current = false;
+    }, 450);
+
+    return () => window.clearTimeout(unlock);
+  }, [followLineIndex, activeTab, track.trackId]);
+
+  const handleLyricsScroll = () => {
+    if (programmaticScrollRef.current) return;
+    userPausedScrollRef.current = true;
+    if (resumeScrollTimerRef.current) {
+      window.clearTimeout(resumeScrollTimerRef.current);
+    }
+    resumeScrollTimerRef.current = window.setTimeout(() => {
+      userPausedScrollRef.current = false;
+    }, 4000);
+  };
 
   // Handle copy to clipboard
   const handleCopy = () => {
     const textToCopy = targetLang && translations[targetLang] 
       ? translations[targetLang] 
-      : details.lyrics;
+      : plainLyricsText;
     
     navigator.clipboard.writeText(textToCopy);
     setCopied(true);
@@ -89,7 +250,7 @@ export default function LyricsPanel({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          lyrics: details.lyrics,
+          lyrics: plainLyricsText,
           language: lang,
         }),
       });
@@ -199,6 +360,11 @@ export default function LyricsPanel({
               }`}
             >
               Lyrics
+              {syncedLines.length > 0 && (
+                <span className="ml-2 normal-case tracking-normal font-mono text-[8px] text-slate-500">
+                  {isSyncedToPlayback ? "Preview sync" : "Timed"}
+                </span>
+              )}
             </button>
             <button
               id="tab-meaning"
@@ -274,7 +440,10 @@ export default function LyricsPanel({
       </div>
 
       {/* Main Content Pane */}
-      <div className="flex-1 p-8 overflow-y-auto max-h-[550px] min-h-[400px] bg-gradient-to-b from-[#0F0F0F] to-[#0A0A0A]">
+      <div
+        className="flex-1 p-8 overflow-y-auto max-h-[550px] min-h-[400px] bg-gradient-to-b from-[#0F0F0F] to-[#0A0A0A]"
+        onScroll={handleLyricsScroll}
+      >
         {activeTab === "lyrics" && (
           <div className="relative">
             {translating ? (
@@ -294,6 +463,50 @@ export default function LyricsPanel({
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-6">
+                {syncedLines.length > 0 && !targetLang && (
+                  <div className="flex flex-col items-center gap-2 text-center">
+                    <p className="font-mono text-[10px] uppercase tracking-wider text-slate-500 max-w-md">
+                      {offsetSource === "manual" || offsetSource === "saved"
+                        ? `Aligned to preview at ${formatClock(previewOffset)}`
+                        : "Previews start mid-song. Tap the line you hear to align."}
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleNudgeOffset(-1)}
+                        className="px-2 py-0.5 border border-white/15 rounded-full text-[10px] font-mono text-slate-400 hover:text-white hover:border-white/40"
+                        title="Shift lyrics earlier"
+                      >
+                        −1s
+                      </button>
+                      <span className="font-mono text-[10px] text-slate-500 min-w-[3rem]">
+                        {formatClock(previewOffset)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleNudgeOffset(1)}
+                        className="px-2 py-0.5 border border-white/15 rounded-full text-[10px] font-mono text-slate-400 hover:text-white hover:border-white/40"
+                        title="Shift lyrics later"
+                      >
+                        +1s
+                      </button>
+                      {(offsetSource === "manual" || offsetSource === "saved") && (
+                        <button
+                          type="button"
+                          onClick={handleResetOffset}
+                          className="px-2 py-0.5 text-[10px] font-mono uppercase tracking-wider text-slate-500 hover:text-white"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                    {showPreviewOverlapNote && (
+                      <p className="font-mono text-[10px] uppercase tracking-wider text-slate-600">
+                        This alignment still misses the preview window.
+                      </p>
+                    )}
+                  </div>
+                )}
                 {/* Display side-by-side if language is selected and loaded */}
                 {targetLang && translations[targetLang] ? (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-12">
@@ -305,7 +518,7 @@ export default function LyricsPanel({
                         style={{ fontSize: `${fontSize}px` }}
                         className="font-serif whitespace-pre-wrap leading-relaxed text-slate-300 font-light"
                       >
-                        {details.lyrics}
+                        {plainLyricsText}
                       </pre>
                     </div>
                     <div className="border-l border-white/5 pl-8">
@@ -320,12 +533,22 @@ export default function LyricsPanel({
                       </pre>
                     </div>
                   </div>
+                ) : syncedLines.length > 0 ? (
+                  <SyncedLyricLines
+                    lines={syncedLines}
+                    activeIndex={activeLineIndex}
+                    previewStartIndex={previewStartIndex}
+                    fontSize={fontSize}
+                    isSynced={isSyncedToPlayback}
+                    activeLineRef={activeLineRef}
+                    onLineClick={handleAlignToLine}
+                  />
                 ) : (
                   <pre
                     style={{ fontSize: `${fontSize}px` }}
                     className="font-serif whitespace-pre-wrap leading-relaxed text-slate-300/90 max-w-2xl mx-auto font-light"
                   >
-                    {details.lyrics}
+                    {plainLyricsText}
                   </pre>
                 )}
               </div>
@@ -400,6 +623,63 @@ export default function LyricsPanel({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function SyncedLyricLines({
+  lines,
+  activeIndex,
+  previewStartIndex,
+  fontSize,
+  isSynced,
+  activeLineRef,
+  onLineClick,
+}: {
+  lines: SyncedLyricLine[];
+  activeIndex: number;
+  previewStartIndex: number;
+  fontSize: number;
+  isSynced: boolean;
+  activeLineRef: React.RefObject<HTMLButtonElement | null>;
+  onLineClick: (line: SyncedLyricLine) => void;
+}) {
+  return (
+    <div className="max-w-2xl mx-auto space-y-1 py-4">
+      {lines.map((line, index) => {
+        const isActive = isSynced && index === activeIndex;
+        const isPast = isSynced && activeIndex >= 0 && index < activeIndex;
+        const isPreviewStart = !isActive && index === previewStartIndex;
+        const shouldAttachRef = isActive || (!isSynced && isPreviewStart);
+
+        let colorClass = "text-slate-300/90";
+        if (isActive) {
+          colorClass = "text-white scale-[1.03]";
+        } else if (isPast) {
+          colorClass = "text-slate-500";
+        } else if (isSynced) {
+          colorClass = "text-slate-600";
+        } else if (isPreviewStart) {
+          colorClass = "text-white/80";
+        }
+
+        return (
+          <button
+            key={`${line.time}-${index}`}
+            id={`lyric-line-${index}`}
+            type="button"
+            ref={shouldAttachRef ? activeLineRef : undefined}
+            onClick={() => onLineClick(line)}
+            style={{ fontSize: `${fontSize}px` }}
+            className={`block w-full bg-transparent border-0 appearance-none font-serif leading-relaxed font-light text-center transition-all duration-300 cursor-pointer hover:text-white ${colorClass} ${
+              line.text ? "py-1.5" : "h-4"
+            }`}
+            title="Tap if this is the line you hear"
+          >
+            {line.text || "\u00A0"}
+          </button>
+        );
+      })}
     </div>
   );
 }

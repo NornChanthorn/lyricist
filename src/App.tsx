@@ -35,6 +35,8 @@ export default function App() {
   // Global Audio Player state
   const [playingTrack, setPlayingTrack] = useState<Track | null>(null);
   const [isAudioPlaying, setIsAudioPlaying] = useState<boolean>(false);
+  const [playbackTime, setPlaybackTime] = useState<number>(0);
+  const [playbackDuration, setPlaybackDuration] = useState<number>(0);
 
   // Saved notebook / library
   const [savedTracks, setSavedTracks] = useState<SavedTrack[]>([]);
@@ -124,6 +126,7 @@ export default function App() {
           title: track.trackName,
           artist: track.artistName,
           album: track.collectionName || "",
+          duration: track.trackTimeMillis,
         }),
       });
 
@@ -134,6 +137,8 @@ export default function App() {
       const data = await res.json();
       setLyricDetails({
         lyrics: data.lyrics,
+        syncedLyrics: data.syncedLyrics ?? null,
+        plainLyrics: data.plainLyrics ?? null,
         meaning: data.meaning,
         facts: data.facts,
         groundingSources: data.groundingSources,
@@ -153,12 +158,17 @@ export default function App() {
     } else {
       setPlayingTrack(track);
       setIsAudioPlaying(true);
+      setPlaybackTime(0);
+      setPlaybackDuration(0);
     }
   };
 
   const handleGlobalPlayerToggle = (playing: boolean) => {
     setIsAudioPlaying(playing);
   };
+
+  const isLyricsSyncedToPlayback =
+    Boolean(playingTrack && selectedTrack && playingTrack.trackId === selectedTrack.trackId);
 
   return (
     <div
@@ -446,6 +456,8 @@ export default function App() {
                 details={
                   lyricDetails || {
                     lyrics: "",
+                    syncedLyrics: null,
+                    plainLyrics: null,
                     meaning: "",
                     facts: [],
                   }
@@ -454,6 +466,9 @@ export default function App() {
                 error={lyricsError}
                 isSaved={savedTracks.some((t) => t.trackId === selectedTrack.trackId)}
                 onSaveToggle={() => handleSaveToggle(selectedTrack)}
+                playbackTime={isLyricsSyncedToPlayback ? playbackTime : 0}
+                playbackDuration={isLyricsSyncedToPlayback ? playbackDuration : 0}
+                isSyncedToPlayback={isLyricsSyncedToPlayback}
               />
             </div>
           ) : (
@@ -492,6 +507,8 @@ export default function App() {
         track={playingTrack}
         isPlaying={isAudioPlaying}
         onPlayToggle={handleGlobalPlayerToggle}
+        onTimeChange={setPlaybackTime}
+        onDurationChange={setPlaybackDuration}
       />
 
       {/* Footer */}
