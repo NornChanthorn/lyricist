@@ -11,6 +11,8 @@ export interface Track {
 
 export interface LyricDetails {
   lyrics: string;
+  syncedLyrics?: string | null;
+  plainLyrics?: string | null;
   meaning?: string;
   facts?: string[];
   groundingSources?: Array<{ title: string; uri: string }>;
